@@ -28,6 +28,7 @@ class KerisWindow:
         self.executor = ThreadPoolExecutor(max_workers=1)
         self.future = None
         self.monitor_timer = None
+        self.closing = False
         self.warned = False
         self.current = None
         self.battery = tk.StringVar(value="Checking battery…")
@@ -78,10 +79,9 @@ class KerisWindow:
 
     def read_settings(self, breathing, changes=None):
         with mouse_session(), connect() as mouse:
-            self.lighting.restore(mouse)
             changed = mouse.configure(**changes) if changes else False
             power = mouse.power()
-            lighting_code = mouse.lighting().mode
+            lighting_code = mouse.normal_lighting().mode
             rgb = next((name for name, code in LIGHT_MODES.items() if code == lighting_code), None)
             sleep = next((minutes for minutes, code in SLEEP_CODES.items() if code == power.sleep_code), None)
             values = {"rgb": rgb, "battery_warning": power.warning, "polling": mouse.polling(), "sleep": sleep}
@@ -122,7 +122,7 @@ class KerisWindow:
         self.feedback.set("Select Apply to save the battery saver settings.")
 
     def run(self, action, message, done):
-        if self.future is not None:
+        if self.closing or self.future is not None:
             return
         self.set_editable(False)
         self.refresh_button.state(["disabled"])
@@ -146,8 +146,9 @@ class KerisWindow:
         except Exception as error:
             messagebox.showerror("Keris Control", str(error), parent=self.root)
         finally:
-            self.set_editable(self.current is not None)
-            self.refresh_button.state(["!disabled"])
+            if not self.closing:
+                self.set_editable(self.current is not None)
+                self.refresh_button.state(["!disabled"])
 
     def set_editable(self, enabled):
         for field in self.fields.values():
@@ -174,6 +175,8 @@ class KerisWindow:
             self.warned = power.is_low
 
     def toggle_monitor(self):
+        if self.closing:
+            return
         if self.monitor_timer is not None:
             self.root.after_cancel(self.monitor_timer)
             self.monitor_timer = None
@@ -192,22 +195,41 @@ class KerisWindow:
             self.monitor_timer = self.root.after(30000, self.check_battery)
 
     def close(self):
+        if self.closing:
+            return
+        self.closing = True
         if self.monitor_timer is not None:
             self.root.after_cancel(self.monitor_timer)
             self.monitor_timer = None
+        self.set_editable(False)
+        self.refresh_button.state(["disabled"])
+        self.finish_pending_work()
+
+    def finish_pending_work(self):
         if self.future is not None:
-            self.root.after(50, self.close)
+            self.root.after(50, self.finish_pending_work)
             return
         if self.lighting.preview:
+            self.feedback.set("Restoring original lighting…")
+            self.close_when_ready(self.executor.submit(self.restore_lighting))
+        else:
+            self.close_when_ready()
+
+    def restore_lighting(self):
+        with mouse_session(), connect() as mouse:
+            self.lighting.restore(mouse)
+
+    def close_when_ready(self, restore=None):
+        if restore is not None:
+            if not restore.done():
+                self.root.after(50, self.close_when_ready, restore)
+                return
             try:
-                with mouse_session(), connect() as mouse:
-                    self.lighting.restore(mouse)
+                restore.result()
             except OSError as error:
-                if messagebox.askretrycancel("Original lighting unavailable",
-                                             f"{error}\n\nWake the mouse and retry, or cancel to close anyway.",
-                                             parent=self.root):
-                    self.root.after_idle(self.close)
-                    return
+                messagebox.showwarning("Original lighting unavailable",
+                                       f"{error}\n\nKeris Control will recover the lighting before the next settings save.",
+                                       parent=self.root)
         self.executor.shutdown(wait=False)
         self.root.destroy()
 

@@ -45,6 +45,8 @@ Set **Low-battery warning** to a percentage and select **Apply**. Turn on **Keep
 
 The red breathing option runs while the window is open or minimized. It starts unchecked on launch. Unchecking it or closing the window restores the regular lighting effect when the mouse is reachable. The separate Windows sound warning is also available while the window is open.
 
+Keris Control keeps a local recovery record while a temporary effect is active. Before saving settings, it restores the regular lighting on that mouse and profile, including when a previous window closed before it could restore the effect. Other ASUS or RGB utilities can still save settings independently, so close them while using temporary lighting.
+
 **Does the mouse warn when the app is closed?** The low-battery threshold is saved on the mouse. The behavior of the built-in warning LED with onboard RGB set to Off still needs visual verification. The app-controlled breathing effect needs the window open.
 
 ## Polling rate and sleep timer
@@ -60,7 +62,7 @@ python -B .\keris_control.py configure --help
 python -B .\keris_control.py watch
 ```
 
-`status` reads battery, polling rate, and the current settings. `configure` saves the options you pass and checks the device's response. Avoid running `configure` while the window's temporary red breathing mode is active. `watch` plays a Windows sound when the battery runs low. Press `Ctrl+C` to stop it.
+`status` reads battery, polling rate, and the current settings. `configure` saves the options you pass and checks the device's response. `watch` plays a Windows sound when the battery runs low. Press `Ctrl+C` to stop it.
 
 ## Protocol references
 
