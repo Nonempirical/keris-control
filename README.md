@@ -1,0 +1,72 @@
+# Keris Control for ASUS ROG Keris II Ace
+
+Keris Control is a lightweight Windows utility for the **ASUS ROG Keris II Ace** connected through the **2.4 GHz ROG Omni Receiver**. It reads the mouse battery level and controls RGB lighting, polling rate, and the idle sleep timer directly over USB HID. It is an alternative to Armoury Crate for these mouse settings. It uses Python's standard library and the Windows HID driver.
+
+## Compatibility
+
+| Hardware or connection | Status |
+| --- | --- |
+| ROG Keris II Ace with ROG Omni Receiver and Polling Rate Booster | Tested on Windows 11 with Python 3.14 |
+| ROG Keris II Ace with ROG Omni Receiver alone | Implemented for standard polling rates through 1,000 Hz. This connection still needs hardware verification. |
+| Direct USB cable, Bluetooth, or other mouse models | Outside current support |
+
+## Run on Windows
+
+Install Python 3 with Tcl/Tk, then clone or download this repository. Open PowerShell in the extracted or cloned folder and launch the settings window:
+
+```powershell
+pythonw -B .\keris_window.pyw
+```
+
+Keep `keris_window.pyw`, both `.py` files, and `keris.ico` in the same folder. Set the mouse to 2.4 GHz and connect the Omni Receiver. If the battery is unavailable, move the mouse to wake it and select **Refresh**.
+
+<details>
+<summary>Add Keris Control to the Windows Start menu</summary>
+
+Run the following PowerShell in the project folder. Use a folder you plan to keep, since the shortcut launches the files from that location.
+
+```powershell
+$project = (Get-Location).Path
+$programs = [Environment]::GetFolderPath('Programs')
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut((Join-Path $programs 'Keris Control.lnk'))
+$shortcut.TargetPath = (Get-Command pythonw.exe -ErrorAction Stop).Source
+$shortcut.Arguments = '-B "' + (Join-Path $project 'keris_window.pyw') + '"'
+$shortcut.WorkingDirectory = $project
+$shortcut.IconLocation = (Join-Path $project 'keris.ico') + ',0'
+$shortcut.Save()
+```
+
+</details>
+
+## RGB off with a red breathing low-battery warning
+
+Set **Low-battery warning** to a percentage and select **Apply**. Turn on **Keep RGB off until low battery, then breathe red**. The app checks every 30 seconds. At or below the threshold, the scroll wheel is set to breathe red while the mouse is discharging. Above the threshold, while charging, or when the threshold is Off, the app keeps the wheel dark.
+
+The red breathing option runs while the window is open or minimized. It starts unchecked on launch. Unchecking it or closing the window restores the regular lighting effect when the mouse is reachable. The separate Windows sound warning is also available while the window is open.
+
+**Does the mouse warn when the app is closed?** The low-battery threshold is saved on the mouse. The behavior of the built-in warning LED with onboard RGB set to Off still needs visual verification. The app-controlled breathing effect needs the window open.
+
+## Polling rate and sleep timer
+
+Select **Battery saver** to preview 500 Hz polling, a two-minute sleep timer, RGB Off, and a 20% low-battery threshold, then select **Apply**. The values are a starting point for tuning battery life. Lighting and polling settings apply to the active onboard profile. Rates above 1,000 Hz require the ROG Polling Rate Booster.
+
+## Command line
+
+```powershell
+python -B .\keris_control.py status
+python -B .\keris_control.py configure --rgb off --battery-warning 20 --polling 500 --sleep 2
+python -B .\keris_control.py configure --help
+python -B .\keris_control.py watch
+```
+
+`status` reads battery, polling rate, and the current settings. `configure` saves the options you pass and checks the device's response. Avoid running `configure` while the window's temporary red breathing mode is active. `watch` plays a Windows sound when the battery runs low. Press `Ctrl+C` to stop it.
+
+## Protocol references
+
+- [G-Helper Keris II Ace model and capabilities](https://github.com/seerge/g-helper/blob/main/app/Peripherals/Mouse/Models/KerisIIAce.cs)
+- [G-Helper ASUS mouse HID reports](https://github.com/seerge/g-helper/blob/main/app/Peripherals/Mouse/AsusMouse.cs)
+- [HaloBattery Omni Receiver protocol notes](https://github.com/HeyOkay/HaloBattery/blob/main/docs/protocols.md#asus-rog-omni-receiver-mice-and-keyboards)
+- [RIGStats notes on Gear Link power settings](https://github.com/dvalfrid/rigstats/blob/main/docs/control-architecture.md)
+
+[Agent-readable project index](llms.txt)

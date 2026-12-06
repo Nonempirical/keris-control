@@ -1,0 +1,14 @@
+# Keris Control
+
+> A lightweight Windows USB HID utility for the ASUS ROG Keris II Ace with the 2.4 GHz ROG Omni Receiver. It reads battery status and configures RGB, polling rate, and sleep without Armoury Crate.
+
+Tested with the ROG Polling Rate Booster on Windows 11. The receiver-only path still needs hardware verification. Other ASUS mice, USB cable mode, and Bluetooth are outside current support.
+
+The app's red breathing low-battery warning runs while its settings window is open or minimized. The CLI provides status, onboard configuration, and an audible battery watch.
+
+## Documentation and source
+
+- [README with setup, usage, and compatibility](https://raw.githubusercontent.com/Nonempirical/keris-control/main/README.md)
+- [Command-line utility and mouse protocol](https://raw.githubusercontent.com/Nonempirical/keris-control/main/keris_control.py)
+- [Windows settings window](https://raw.githubusercontent.com/Nonempirical/keris-control/main/keris_window.pyw)
+- [Windows USB HID transport](https://raw.githubusercontent.com/Nonempirical/keris-control/main/windows_hid.py)
