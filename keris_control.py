@@ -5,11 +5,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
-import os
-from pathlib import Path
 import sys
-from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
+
+from app_storage import app_data_folder, write_json
 
 
 # Protocol references and hardware scope are recorded in the README.
@@ -58,8 +57,7 @@ class LightingJournal:
     """Keep the pre-preview setting available to any Keris Control process."""
 
     def __init__(self, mouse):
-        app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        self.directory = app_data / "Keris Control" / "lighting-previews"
+        self.directory = app_data_folder() / "lighting-previews"
         self.path = self.path_for(mouse) if self.directory.is_dir() else None
 
     def path_for(self, mouse):
@@ -87,18 +85,7 @@ class LightingJournal:
             raise OSError("The mouse reported an unsupported lighting setting. The temporary effect was not applied.")
         if self.path is None:
             self.path = self.path_for(mouse)
-            self.directory.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as target:
-                temporary = Path(target.name)
-                json.dump((light.mode, light.brightness, light.color.hex()), target)
-                target.flush()
-                os.fsync(target.fileno())
-            temporary.replace(self.path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        write_json(self.path, (light.mode, light.brightness, light.color.hex()))
 
     def restore(self, mouse):
         original = self.original()

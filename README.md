@@ -18,7 +18,7 @@ Install Python 3 with Tcl/Tk, then clone or download this repository. Open Power
 pythonw -B .\keris_window.pyw
 ```
 
-Keep `keris_window.pyw`, both `.py` files, and `keris.ico` in the same folder. Set the mouse to 2.4 GHz and connect the Omni Receiver. If the battery is unavailable, move the mouse to wake it and select **Refresh**.
+Keep `keris_window.pyw`, the `.py` files, and `keris.ico` in the same folder. Set the mouse to 2.4 GHz and connect the Omni Receiver. If the battery is unavailable, move the mouse to wake it and select **Refresh**.
 
 <details>
 <summary>Add Keris Control to the Windows Start menu</summary>
@@ -41,9 +41,9 @@ $shortcut.Save()
 
 ## RGB off with a red breathing low-battery warning
 
-Set **Low-battery warning** to a percentage and select **Apply**. Turn on **Keep RGB off until low battery, then breathe red**. The app checks every 30 seconds. At or below the threshold, the scroll wheel is set to breathe red while the mouse is discharging. Above the threshold, while charging, or when the threshold is Off, the app keeps the wheel dark.
+Set **Low-battery warning** to a percentage, check **Keep RGB off until low battery, then breathe red**, and select **Apply**. The app checks every 30 seconds. At or below the threshold, the scroll wheel is set to breathe red while the mouse is discharging. Above the threshold, while charging, or when the threshold is Off, the app keeps the wheel dark.
 
-The red breathing option runs while the window is open or minimized. It starts unchecked on launch. Unchecking it or closing the window restores the regular lighting effect when the mouse is reachable. The separate Windows sound warning is also available while the window is open.
+**Apply** saves both warning checkboxes for the current Windows user, and Keris Control restores them when it opens. The breathing and sound warnings run while the window is open or minimized. Turning off breathing and selecting **Apply**, or closing the window, restores the regular lighting effect when the mouse is reachable.
 
 Keris Control keeps a local recovery record while a temporary effect is active. Before saving settings, it restores the regular lighting on that mouse and profile, including when a previous window closed before it could restore the effect. Other ASUS or RGB utilities can still save settings independently, so close them while using temporary lighting.
 

@@ -5,6 +5,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import font, messagebox, ttk
 
+from app_storage import WarningPreferences
 from keris_control import BatteryLighting, LIGHT_MODES, RATES, SLEEP_CODES, WARNINGS, connect, play_low_battery_sound
 from windows_hid import mouse_session
 
@@ -34,8 +35,14 @@ class KerisWindow:
         self.battery = tk.StringVar(value="Checking battery…")
         self.connection = tk.StringVar(value="ROG Keris II Ace")
         self.feedback = tk.StringVar()
-        self.monitor = tk.BooleanVar()
-        self.breathe = tk.BooleanVar()
+        self.preferences_error = None
+        try:
+            self.preferences = WarningPreferences.load()
+        except OSError as error:
+            self.preferences = WarningPreferences()
+            self.preferences_error = str(error)
+        self.monitor = tk.BooleanVar(value=self.preferences.sound)
+        self.breathe = tk.BooleanVar(value=self.preferences.breathe)
         self.lighting = BatteryLighting()
         self.fields = {}
 
@@ -60,12 +67,12 @@ class KerisWindow:
             field.grid(row=row, column=1, sticky="ew")
             self.fields[key] = field
 
-        ttk.Checkbutton(main, text="Play a low-battery sound while this window is open",
-                        variable=self.monitor, command=self.toggle_monitor).grid(
-                            row=8, columnspan=2, sticky="w", pady=(2, 8))
-        ttk.Checkbutton(main, text="Keep RGB off until low battery, then breathe red",
-                        variable=self.breathe, command=self.toggle_monitor).grid(
-                            row=7, columnspan=2, sticky="w", pady=(12, 2))
+        self.sound_checkbox = ttk.Checkbutton(main, text="Play a low-battery sound while this window is open",
+                                              variable=self.monitor, command=self.note_warning_edit)
+        self.sound_checkbox.grid(row=8, columnspan=2, sticky="w", pady=(2, 8))
+        self.breathe_checkbox = ttk.Checkbutton(main, text="Keep RGB off until low battery, then breathe red",
+                                                variable=self.breathe, command=self.note_warning_edit)
+        self.breathe_checkbox.grid(row=7, columnspan=2, sticky="w", pady=(12, 2))
         buttons = ttk.Frame(main)
         buttons.grid(row=9, columnspan=2, sticky="ew", pady=(4, 8))
         self.refresh_button = ttk.Button(buttons, text="Refresh", command=self.refresh)
@@ -76,8 +83,10 @@ class KerisWindow:
         self.apply_button.pack(side="right")
         ttk.Label(main, textvariable=self.feedback, wraplength=355).grid(row=10, columnspan=2, sticky="w")
         root.after_idle(self.refresh)
+        if self.preferences.breathe or self.preferences.sound:
+            self.schedule_monitor(30000)
 
-    def read_settings(self, breathing, changes=None):
+    def read_settings(self, breathing, changes=None, preferences_saved=False):
         with mouse_session(), connect() as mouse:
             changed = mouse.configure(**changes) if changes else False
             power = mouse.power()
@@ -87,7 +96,9 @@ class KerisWindow:
             values = {"rgb": rgb, "battery_warning": power.warning, "polling": mouse.polling(), "sleep": sleep}
             if breathing:
                 self.lighting.update(mouse, power)
-            return power, values, mouse.booster_present(), changed
+            elif self.lighting.preview:
+                self.lighting.restore(mouse)
+            return power, values, mouse.booster_present(), changed or preferences_saved
 
     def read_battery(self, breathing):
         with mouse_session(), connect() as mouse:
@@ -99,18 +110,45 @@ class KerisWindow:
             return power
 
     def refresh(self):
-        breathing = self.breathe.get()
+        breathing = self.preferences.breathe
         self.run(lambda: self.read_settings(breathing), "Reading settings…", self.show_settings)
 
+    def note_warning_edit(self):
+        self.feedback.set("Select Apply to save your warning preferences.")
+
     def apply(self):
+        if self.closing or self.future is not None:
+            return
         changes = {}
-        for key, _, options in SETTINGS:
-            value = options.get(self.fields[key].get())
-            if value is not None and value != self.current[key]:
-                changes[key] = value
+        if self.current is not None:
+            for key, _, options in SETTINGS:
+                value = options.get(self.fields[key].get())
+                if value is not None and value != self.current[key]:
+                    changes[key] = value
+
+        draft = WarningPreferences(self.breathe.get(), self.monitor.get())
+        preferences_saved = draft != self.preferences or self.preferences_error is not None
+        prefix = ""
+        if preferences_saved:
+            try:
+                draft.save()
+            except OSError as error:
+                self.feedback.set(f"Could not save warning preferences. {error}")
+                return
+            self.preferences = draft
+            self.preferences_error = None
+            if not draft.sound:
+                self.warned = False
+            prefix = "Warning preferences saved. "
+
         if changes:
-            breathing = self.breathe.get()
-            self.run(lambda: self.read_settings(breathing, changes), "Saving settings…", self.show_settings)
+            self.run(lambda: self.read_settings(draft.breathe, changes, preferences_saved),
+                     "Saving settings…", self.show_settings, prefix)
+            if preferences_saved:
+                self.schedule_monitor(30000)
+        elif preferences_saved:
+            self.feedback.set(prefix.strip())
+            self.schedule_monitor(0, prefix)
         else:
             self.feedback.set("Settings already match.")
 
@@ -121,26 +159,26 @@ class KerisWindow:
         self.fields["sleep"].set("2 min")
         self.feedback.set("Select Apply to save the battery saver settings.")
 
-    def run(self, action, message, done):
+    def run(self, action, message, done, error_prefix=""):
         if self.closing or self.future is not None:
             return
-        self.set_editable(False)
+        self.set_editable(False, busy=True)
         self.refresh_button.state(["disabled"])
         if message:
             self.feedback.set(message)
         self.future = self.executor.submit(action)
-        self.root.after(25, self.wait, done)
+        self.root.after(25, self.wait, done, error_prefix)
 
-    def wait(self, done):
+    def wait(self, done, error_prefix):
         if not self.future.done():
-            self.root.after(25, self.wait, done)
+            self.root.after(25, self.wait, done, error_prefix)
             return
         future, self.future = self.future, None
         try:
             done(future.result())
         except OSError as error:
             self.battery.set("Battery unavailable")
-            self.feedback.set(str(error).replace("Run status to check.", "Select Refresh to check."))
+            self.feedback.set(error_prefix + str(error).replace("Run status to check.", "Select Refresh to check."))
             if done == self.show_settings:
                 self.current = None
         except Exception as error:
@@ -150,11 +188,12 @@ class KerisWindow:
                 self.set_editable(self.current is not None)
                 self.refresh_button.state(["!disabled"])
 
-    def set_editable(self, enabled):
+    def set_editable(self, enabled, *, busy=False):
         for field in self.fields.values():
             field.configure(state="readonly" if enabled else "disabled")
-        for button in (self.saver_button, self.apply_button):
-            button.configure(state="normal" if enabled else "disabled")
+        self.saver_button.configure(state="normal" if enabled else "disabled")
+        for control in (self.apply_button, self.breathe_checkbox, self.sound_checkbox):
+            control.configure(state="disabled" if busy else "normal")
 
     def show_settings(self, result):
         power, self.current, booster, changed = result
@@ -164,35 +203,32 @@ class KerisWindow:
         for key, _, options in SETTINGS:
             label = next((label for label, value in options.items() if value == self.current[key]), "Unknown")
             self.fields[key].set(label)
-        self.feedback.set("Saved and verified." if changed else "Settings loaded.")
+        self.feedback.set(self.preferences_error or ("Saved and verified." if changed else "Settings loaded."))
 
     def show_battery(self, power):
         state = " charging" if power.charging else " · low battery" if power.is_low else " battery"
         self.battery.set(f"{power.battery}%{state}")
-        if self.monitor.get():
+        if self.preferences.sound:
             if power.is_low and not self.warned:
                 play_low_battery_sound()
             self.warned = power.is_low
 
-    def toggle_monitor(self):
+    def schedule_monitor(self, delay, error_prefix=""):
         if self.closing:
             return
         if self.monitor_timer is not None:
             self.root.after_cancel(self.monitor_timer)
-            self.monitor_timer = None
-        if not self.monitor.get():
-            self.warned = False
-        self.check_battery()
+        self.monitor_timer = self.root.after(delay, self.check_battery, error_prefix)
 
-    def check_battery(self):
+    def check_battery(self, error_prefix):
         self.monitor_timer = None
         if self.future is not None:
-            self.monitor_timer = self.root.after(500, self.check_battery)
+            self.schedule_monitor(500, error_prefix)
             return
-        breathing = self.breathe.get()
-        if breathing or self.monitor.get() or self.lighting.preview:
-            self.run(lambda: self.read_battery(breathing), None, self.show_battery)
-            self.monitor_timer = self.root.after(30000, self.check_battery)
+        breathing = self.preferences.breathe
+        if breathing or self.preferences.sound or self.lighting.preview:
+            self.run(lambda: self.read_battery(breathing), None, self.show_battery, error_prefix)
+            self.schedule_monitor(30000)
 
     def close(self):
         if self.closing:
@@ -201,7 +237,7 @@ class KerisWindow:
         if self.monitor_timer is not None:
             self.root.after_cancel(self.monitor_timer)
             self.monitor_timer = None
-        self.set_editable(False)
+        self.set_editable(False, busy=True)
         self.refresh_button.state(["disabled"])
         self.finish_pending_work()
 
