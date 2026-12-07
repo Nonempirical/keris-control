@@ -1,8 +1,8 @@
 # Keris Control
 
-> A lightweight Windows USB HID utility for the ASUS ROG Keris II Ace with the 2.4 GHz ROG Omni Receiver. It reads battery status and configures RGB, polling rate, and sleep without Armoury Crate.
+> A lightweight Windows USB HID utility for the ASUS ROG Keris II Ace with a USB data cable or 2.4 GHz ROG Omni Receiver. It reads battery status and configures RGB, polling rate, and sleep without Armoury Crate.
 
-Tested with the ROG Polling Rate Booster on Windows 11. The receiver-only path still needs hardware verification. Other ASUS mice, USB cable mode, and Bluetooth are outside current support.
+Tested with a direct USB data cable and with the ROG Polling Rate Booster and Omni Receiver on Windows 11. The receiver-only path still needs hardware verification. Other ASUS mice and Bluetooth are outside current support.
 
 The app's red breathing low-battery warning runs while its settings window is open or minimized. The CLI provides status, onboard configuration, and an audible battery watch.
 

@@ -32,9 +32,10 @@ def bind(dll, name, result, *arguments):
     return function
 
 
-kernel = c.WinDLL("kernel32", use_last_error=True)
-config = c.WinDLL("cfgmgr32")
-hid = c.WinDLL("hid", use_last_error=True)
+LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
+kernel = c.WinDLL("kernel32.dll", winmode=LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
+config = c.WinDLL("cfgmgr32.dll", winmode=LOAD_LIBRARY_SEARCH_SYSTEM32)
+hid = c.WinDLL("hid.dll", winmode=LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
 pointer = c.c_void_p
 get_guid = bind(hid, "HidD_GetHidGuid", None, c.POINTER(Guid))
 get_attributes = bind(hid, "HidD_GetAttributes", c.c_ubyte, w.HANDLE, c.POINTER(HidAttributes))

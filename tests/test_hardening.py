@@ -1,12 +1,15 @@
 from dataclasses import replace
+from contextlib import nullcontext
 import os
+from pathlib import Path
+import runpy
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from keris_control import BatteryLighting, Keris, LIGHT_MODES, Lighting, LightingJournal, Power, validate_channel
+from keris_control import BatteryLighting, Keris, LIGHT_MODES, Lighting, LightingJournal, OMNI_MOUSE, Power, validate_channel
 
 
 class PreviewRecoveryTests(unittest.TestCase):
@@ -58,17 +61,64 @@ class PreviewRecoveryTests(unittest.TestCase):
         self.assertEqual(independent, self.device.light)
         self.assertIsNone(LightingJournal(mouse).original())
 
+    def test_invalid_recovery_record_prevents_device_writes(self):
+        mouse = self.mouse()
+        journal = LightingJournal(mouse)
+        journal.record(mouse, self.original)
+        valid = journal.path.read_bytes()
+        journal.path.write_bytes(valid.ljust(256) + b"trailing data")
+        mouse.command = Mock()
+        with self.assertRaisesRegex(OSError, "recovery record"):
+            mouse.configure(sleep=2)
+        mouse.command.assert_not_called()
+        self.assertTrue(journal.path.exists())
+
+    def test_profile_switch_after_read_prevents_write(self):
+        mouse = self.mouse()
+        mouse.profile = Mock(side_effect=[1, 1, 2])
+        mouse.command = Mock()
+        with self.assertRaisesRegex(OSError, "profile changed"):
+            mouse.configure(sleep=2)
+        mouse.command.assert_not_called()
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows settings window")
+class WindowSecurityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).resolve().parents[1] / "keris_window.pyw"
+        cls.gui = runpy.run_path(str(path))
+
+    def test_window_skips_tk_profile_loader(self):
+        with patch("tkinter.Tk.readprofile") as load_profile:
+            self.gui["KerisRoot"](useTk=False)
+            load_profile.assert_not_called()
+
+    def test_apply_rechecks_displayed_mouse_and_profile(self):
+        read_settings = self.gui["KerisWindow"].read_settings
+        mouse = Mock()
+        mouse.identity.return_value = "mouse A"
+        mouse.profile.return_value = 1
+        with patch.dict(read_settings.__globals__, mouse_session=nullcontext,
+                        connect=lambda: nullcontext(mouse)):
+            for target in (("mouse B", 1), ("mouse A", 0)):
+                with self.subTest(target=target), self.assertRaisesRegex(OSError, "Select Refresh"):
+                    read_settings(Mock(), False, {"sleep": 2}, expected_target=target)
+                mouse.configure.assert_not_called()
+            read_settings(Mock(), False, {"sleep": 2}, expected_target=("mouse A", 1))
+            mouse.configure.assert_called_once_with(sleep=2, expected_profile=1)
+
 
 class DescriptorTests(unittest.TestCase):
     def test_requires_expected_vendor_collection_and_report_size(self):
         attributes = SimpleNamespace(vendor=0x0B05, product=0x1ACE, version=0x0623)
         caps = SimpleNamespace(usage_page=0xFF01, usage=1, input_length=64, output_length=64)
         channel = SimpleNamespace(descriptor=lambda: (attributes, caps))
-        self.assertEqual(attributes.version, validate_channel(channel, 0xFF01))
+        self.assertEqual(attributes.version, validate_channel(channel, OMNI_MOUSE))
 
         caps.usage_page = 1
         with self.assertRaisesRegex(OSError, "unsupported"):
-            validate_channel(channel, 0xFF01)
+            validate_channel(channel, OMNI_MOUSE)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows HID transport")

@@ -23,6 +23,11 @@ SETTINGS = (
 )
 
 
+class KerisRoot(tk.Tk):
+    def readprofile(self, baseName, className):
+        """Skip Tk's optional Python and Tcl startup scripts."""
+
+
 class KerisWindow:
     def __init__(self, root):
         self.root = root
@@ -32,6 +37,7 @@ class KerisWindow:
         self.closing = False
         self.warned = False
         self.current = None
+        self.settings_target = None
         self.battery = tk.StringVar(value="Checking battery…")
         self.connection = tk.StringVar(value="ROG Keris II Ace")
         self.feedback = tk.StringVar()
@@ -86,19 +92,24 @@ class KerisWindow:
         if self.preferences.breathe or self.preferences.sound:
             self.schedule_monitor(30000)
 
-    def read_settings(self, breathing, changes=None, preferences_saved=False):
+    def read_settings(self, breathing, changes=None, preferences_saved=False, expected_target=None):
         with mouse_session(), connect() as mouse:
-            changed = mouse.configure(**changes) if changes else False
+            target = (mouse.identity(), mouse.profile())
+            if changes and target != expected_target:
+                raise OSError("The mouse or active profile changed. Select Refresh before applying settings.")
+            changed = mouse.configure(**changes, expected_profile=target[1]) if changes else False
             power = mouse.power()
             lighting_code = mouse.normal_lighting().mode
             rgb = next((name for name, code in LIGHT_MODES.items() if code == lighting_code), None)
             sleep = next((minutes for minutes, code in SLEEP_CODES.items() if code == power.sleep_code), None)
             values = {"rgb": rgb, "battery_warning": power.warning, "polling": mouse.polling(), "sleep": sleep}
+            if mouse.profile() != target[1]:
+                raise OSError("The active mouse profile changed. Select Refresh to read its settings.")
             if breathing:
                 self.lighting.update(mouse, power)
             elif self.lighting.preview:
                 self.lighting.restore(mouse)
-            return power, values, mouse.booster_present(), changed or preferences_saved
+            return power, values, target, mouse.connection_name(), mouse.booster_present(), changed or preferences_saved
 
     def read_battery(self, breathing):
         with mouse_session(), connect() as mouse:
@@ -142,7 +153,8 @@ class KerisWindow:
             prefix = "Warning preferences saved. "
 
         if changes:
-            self.run(lambda: self.read_settings(draft.breathe, changes, preferences_saved),
+            target = self.settings_target
+            self.run(lambda: self.read_settings(draft.breathe, changes, preferences_saved, target),
                      "Saving settings…", self.show_settings, prefix)
             if preferences_saved:
                 self.schedule_monitor(30000)
@@ -196,9 +208,9 @@ class KerisWindow:
             control.configure(state="disabled" if busy else "normal")
 
     def show_settings(self, result):
-        power, self.current, booster, changed = result
+        power, self.current, self.settings_target, connection, booster, changed = result
         self.show_battery(power)
-        self.connection.set("ROG Keris II Ace · " + ("Polling Rate Booster" if booster else "Omni receiver"))
+        self.connection.set("ROG Keris II Ace · " + connection)
         self.fields["polling"].configure(values=tuple(POLLING if booster else list(POLLING)[:4]))
         for key, _, options in SETTINGS:
             label = next((label for label, value in options.items() if value == self.current[key]), "Unknown")
@@ -271,6 +283,6 @@ class KerisWindow:
 
 
 if __name__ == "__main__":
-    root = tk.Tk()
+    root = KerisRoot()
     KerisWindow(root)
     root.mainloop()

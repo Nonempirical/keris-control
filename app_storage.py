@@ -12,6 +12,14 @@ def app_data_folder():
     return local / "Keris Control"
 
 
+def read_json(path, limit):
+    with path.open("rb") as source:
+        content = source.read(limit + 1)
+    if len(content) > limit:
+        raise ValueError("The settings file is too large.")
+    return json.loads(content.decode("utf-8"))
+
+
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -22,6 +30,7 @@ def write_json(path, value):
             target.flush()
             os.fsync(target.fileno())
         temporary.replace(path)
+        temporary = None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -35,8 +44,7 @@ class WarningPreferences:
     @classmethod
     def load(cls):
         try:
-            with (app_data_folder() / "preferences.json").open(encoding="utf-8") as source:
-                data = json.loads(source.read(1024))
+            data = read_json(app_data_folder() / "preferences.json", 1024)
             if not isinstance(data, dict):
                 raise ValueError
             breathe, sound = data.get("breathe", False), data.get("sound", False)
@@ -45,7 +53,7 @@ class WarningPreferences:
             return cls(breathe, sound)
         except FileNotFoundError:
             return cls()
-        except (ValueError, OSError) as error:
+        except (ValueError, RecursionError, OSError) as error:
             raise OSError("Could not load warning preferences. Select Apply to save your choices.") from error
 
     def save(self):

@@ -1,26 +1,37 @@
-"""Read and configure a ROG Keris II Ace over its Omni receiver."""
+"""Read and configure a ROG Keris II Ace over USB or its Omni receiver."""
 
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
-import json
 import sys
 from time import monotonic, sleep
 
-from app_storage import app_data_folder, write_json
+from app_storage import app_data_folder, read_json, write_json
 
 
 # Protocol references and hardware scope are recorded in the README.
 KERIS_PAIR_ID = 0x1B18
-OMNI_HID_ID = (0x0B05, 0x1ACE)
+ASUS_VENDOR_ID = 0x0B05
 HID_INTERFACE = "{4d1e55b2-f16f-11cf-88cb-001111000030}"
-REPORT_SIZE = 64
 RATES = (125, 250, 500, 1000, 2000, 4000, 8000)
 SLEEP_CODES = {1: 0, 2: 1, 3: 2, 5: 3, 10: 4, 0: 0xFF}
 LIGHT_MODES = {"off": 0xF0, "static": 0, "breathing": 1, "cycle": 2,
                "reactive": 4, "battery": 6}
 WARNINGS = (0, 10, 20, 30, 40, 50)
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    product: int
+    usage_page: int
+    report_id: int
+    report_size: int
+
+
+WIRED = Endpoint(0x1B16, 0xFF01, 0, 65)
+OMNI_PAIRING = Endpoint(0x1ACE, 0xFF02, 1, 64)
+OMNI_MOUSE = Endpoint(0x1ACE, 0xFF01, 3, 64)
 
 
 @dataclass(frozen=True)
@@ -31,10 +42,11 @@ class Power:
     warning: int
     battery_type: int
     full_charge_effect: int
+    wired: bool = False
 
     @property
     def is_low(self):
-        return bool(self.warning and self.battery <= self.warning and not self.charging)
+        return bool(self.warning and self.battery <= self.warning and not (self.charging or self.wired))
 
 
 @dataclass(frozen=True)
@@ -56,19 +68,19 @@ def valid_lighting(light):
 class LightingJournal:
     """Keep the pre-preview setting available to any Keris Control process."""
 
-    def __init__(self, mouse):
+    def __init__(self, mouse, profile=None):
         self.directory = app_data_folder() / "lighting-previews"
+        self.profile = mouse.profile() if profile is None else profile
         self.path = self.path_for(mouse) if self.directory.is_dir() else None
 
     def path_for(self, mouse):
-        return self.directory / f"{mouse.identity()}-{mouse.profile()}.json"
+        return self.directory / f"{mouse.identity()}-{self.profile}.json"
 
     def original(self):
         if self.path is None:
             return None
         try:
-            with self.path.open(encoding="utf-8") as source:
-                mode, brightness, color = json.loads(source.read(256))
+            mode, brightness, color = read_json(self.path, 256)
             if type(mode) is not int or type(brightness) is not int or not isinstance(color, str):
                 raise ValueError
             light = Lighting(mode, brightness, bytes.fromhex(color))
@@ -93,9 +105,11 @@ class LightingJournal:
             return
         current = mouse.lighting()
         if current != original and current in preview_effects(original):
+            mouse.require_profile(self.profile)
             mouse.set_lighting(original)
             if mouse.lighting() != original:
                 raise OSError("The mouse did not confirm the original lighting.")
+        mouse.require_profile(self.profile)
         self.path.unlink(missing_ok=True)
 
 
@@ -114,13 +128,16 @@ class BatteryLighting:
         effect = breathing if power.is_low else dark
         if effect != current:
             if original != saved:
+                mouse.require_profile(journal.profile)
                 journal.record(mouse, original)
             self.preview = journal.path
+            mouse.require_profile(journal.profile)
             mouse.set_lighting(effect)
             if mouse.lighting() != effect:
                 raise OSError("The mouse did not confirm the low-battery lighting effect.")
         if effect == original:
             if saved is not None:
+                mouse.require_profile(journal.profile)
                 journal.path.unlink(missing_ok=True)
             self.preview = None
         else:
@@ -135,19 +152,19 @@ class BatteryLighting:
         self.preview = None
 
 
-def exchange(channel, report_id, command, match_length=2):
-    packet = bytes((report_id, *command)).ljust(REPORT_SIZE, b"\0")
+def exchange(channel, endpoint, command, match_length=2):
+    packet = bytes((endpoint.report_id, *command)).ljust(endpoint.report_size, b"\0")
     prefix = packet[:match_length + 1]
     channel.write(packet)
     deadline = monotonic() + 1.0
     while monotonic() < deadline:
         remaining = max(1, int((deadline - monotonic()) * 1000))
-        reply = channel.read(REPORT_SIZE, remaining)
-        if not reply or reply[0] != report_id:
+        reply = channel.read(endpoint.report_size, remaining)
+        if not reply or reply[0] != endpoint.report_id:
             continue
         if reply[1:3] == b"\xff\xaa" or not any(reply[1:]):
             raise OSError("The device could not answer this command. Wake the mouse and retry.")
-        if len(reply) == REPORT_SIZE and reply.startswith(prefix):
+        if len(reply) == endpoint.report_size and reply.startswith(prefix):
             return reply
     raise TimeoutError("No matching HID reply. Wake the mouse and retry.")
 
@@ -157,53 +174,66 @@ def connect():
     from windows_hid import HidChannel, device_paths
 
     paths = device_paths()
-    matches = []
+    interfaces = {}
     for path in paths:
         parts = path.split("#")
-        if (len(parts) != 4 or parts[0] != r"\\?\hid" or parts[1] != "vid_0b05&pid_1ace&mi_02&col01"
-                or not parts[2].endswith("&0000") or parts[3] != HID_INTERFACE):
+        if len(parts) == 4 and parts[0] == r"\\?\hid" and parts[3] == HID_INTERFACE:
+            interfaces[parts[1], parts[2]] = path
+
+    wired = [path for (hardware, _), path in interfaces.items() if hardware == "vid_0b05&pid_1b16&mi_00"]
+    if len(wired) > 1:
+        raise OSError("Multiple wired Keris II Ace mice found. Connect only the one you want to configure.")
+    if wired:
+        with HidChannel(wired[0]) as channel:
+            validate_channel(channel, WIRED)
+            yield Keris(channel, WIRED)
+        return
+
+    matches = []
+    for (hardware, instance), path in interfaces.items():
+        if hardware != "vid_0b05&pid_1ace&mi_02&col01" or not instance.endswith("&0000"):
             continue
         with HidChannel(path) as pairing:
-            version = validate_channel(pairing, 0xFF02)
-            reply = exchange(pairing, 1, (0xA0, 0x00, 0x00), match_length=2)
+            version = validate_channel(pairing, OMNI_PAIRING)
+            reply = exchange(pairing, OMNI_PAIRING, (0xA0, 0x00, 0x00), match_length=2)
         for offset in range(5, len(reply) - 3, 4):
             product_id = int.from_bytes(reply[offset:offset + 2], "little")
             if product_id == 0:
                 break
             if product_id == KERIS_PAIR_ID:
-                mouse_path = "#".join((parts[0], "vid_0b05&pid_1ace&mi_02&col03",
-                                       parts[2][:-4] + "0002", parts[3]))
-                if mouse_path in paths:
+                mouse_path = interfaces.get(("vid_0b05&pid_1ace&mi_02&col03", instance[:-4] + "0002"))
+                if mouse_path:
                     matches.append((mouse_path, version))
                 break
     if not matches:
-        raise OSError("No paired Keris II Ace found. Connect the Omni receiver and select 2.4 GHz on the mouse.")
+        raise OSError("No Keris II Ace found. Use a USB data cable or connect the Omni receiver in 2.4 GHz mode.")
     if len(matches) > 1:
         raise OSError("Multiple Keris II Ace receivers found. Connect only the one you want to configure.")
     mouse_path, version = matches[0]
     with HidChannel(mouse_path) as channel:
-        if validate_channel(channel, 0xFF01) != version:
+        if validate_channel(channel, OMNI_MOUSE) != version:
             raise OSError("The Omni receiver collections report different device versions.")
         yield Keris(channel)
 
 
-def validate_channel(channel, expected_usage_page):
+def validate_channel(channel, endpoint):
     attributes, caps = channel.descriptor()
-    if ((attributes.vendor, attributes.product) != OMNI_HID_ID
-            or (caps.usage_page, caps.usage) != (expected_usage_page, 1)
-            or (caps.input_length, caps.output_length) != (REPORT_SIZE, REPORT_SIZE)):
-        raise OSError("Windows reported an unsupported Omni receiver HID collection. No command was sent to it.")
+    if ((attributes.vendor, attributes.product) != (ASUS_VENDOR_ID, endpoint.product)
+            or (caps.usage_page, caps.usage) != (endpoint.usage_page, 1)
+            or (caps.input_length, caps.output_length) != (endpoint.report_size, endpoint.report_size)):
+        raise OSError("Windows reported an unsupported Keris II Ace HID collection. No command was sent to it.")
     return attributes.version
 
 
 class Keris:
-    def __init__(self, channel):
+    def __init__(self, channel, endpoint=OMNI_MOUSE):
         self.channel = channel
-        self._booster = None
+        self.endpoint = endpoint
+        self._booster = False if endpoint == WIRED else None
         self._identity = None
 
     def command(self, *data, match_length=2):
-        return exchange(self.channel, 3, data, match_length)
+        return exchange(self.channel, self.endpoint, data, match_length)
 
     def power(self):
         report = self.command(0x12, 0x07)
@@ -211,7 +241,12 @@ class Keris:
         charging = report[10] > 0
         if battery > 100 or (battery == 0 and not charging):
             raise OSError("Battery unavailable. Move the mouse to wake it and retry.")
-        return Power(battery, charging, sleep_code, warning, report[11], report[12])
+        return Power(battery, charging, sleep_code, warning, report[11], report[12], wired=self.endpoint == WIRED)
+
+    def connection_name(self):
+        if self.endpoint == WIRED:
+            return "USB cable"
+        return "Omni receiver + Polling Rate Booster" if self.booster_present() else "Omni receiver"
 
     def booster_present(self):
         if self._booster is None:
@@ -245,6 +280,10 @@ class Keris:
             self._identity = sha256(signature).hexdigest()
         return self._identity
 
+    def require_profile(self, expected):
+        if self.profile() != expected:
+            raise OSError("The active mouse profile changed. Refresh the settings and retry.")
+
     def normal_lighting(self):
         current = self.lighting()
         original = LightingJournal(self).original()
@@ -257,11 +296,13 @@ class Keris:
             raise OSError("Refusing to send an unsupported lighting setting.")
         self.command(0x51, 0x28, 0x03, 0, light.mode, light.brightness, *light.color, 0, 0, 0)
 
-    def configure(self, *, rgb=None, polling=None, sleep=None, battery_warning=None):
+    def configure(self, *, rgb=None, polling=None, sleep=None, battery_warning=None, expected_profile=None):
+        profile = self.profile() if expected_profile is None else expected_profile
         power = self.power()
         if polling is not None and polling > 1000 and not self.booster_present():
-            raise OSError("Rates above 1,000 Hz require the Polling Rate Booster.")
-        LightingJournal(self).restore(self)
+            raise OSError("Keris Control supports rates above 1,000 Hz over the Omni receiver with the Polling Rate Booster.")
+        self.require_profile(profile)
+        LightingJournal(self, profile).restore(self)
         changes = {}
         if sleep is not None or battery_warning is not None:
             sleep_code = power.sleep_code if sleep is None else SLEEP_CODES[sleep]
@@ -286,17 +327,18 @@ class Keris:
         if not changes:
             return False
 
-        profile = self.profile()
         try:
             if "power" in changes:
+                self.require_profile(profile)
                 sleep_code, warning = changes["power"]
                 self.command(0x51, 0x37, 0, 0, sleep_code, 0, warning, power.battery_type, power.full_charge_effect)
             if "polling" in changes:
+                self.require_profile(profile)
                 self.command(0x51, 0x31, 0x04, 0, RATES.index(changes["polling"]))
             if "lighting" in changes:
+                self.require_profile(profile)
                 self.set_lighting(changes["lighting"])
-            if self.profile() != profile:
-                raise OSError("The active mouse profile changed before the settings could be saved.")
+            self.require_profile(profile)
             self.command(0x50, 0x03)
 
             if "power" in changes:
@@ -306,8 +348,9 @@ class Keris:
                     raise OSError("Power settings differed on readback.")
             if "polling" in changes and self.polling() != changes["polling"]:
                 raise OSError("Polling rate differed on readback.")
-            if "lighting" in changes and self.lighting().mode != changes["lighting"].mode:
-                raise OSError("Lighting mode differed on readback.")
+            if "lighting" in changes and self.lighting() != changes["lighting"]:
+                raise OSError("Lighting settings differed on readback.")
+            self.require_profile(profile)
         except OSError as error:
             raise OSError(f"{error} A change may have reached the mouse. Run status to check.") from error
         return True
@@ -324,8 +367,7 @@ def show_status(mouse):
     mode = next((name for name, code in LIGHT_MODES.items() if code == lighting.mode), None)
     warning = f"{power.warning}%" if power.warning else "disabled"
     charge = " (charging)" if power.charging else ""
-    connection = "Omni receiver + Polling Rate Booster" if mouse.booster_present() else "Omni receiver"
-    print(f"ROG Keris II Ace ({connection})")
+    print(f"ROG Keris II Ace ({mouse.connection_name()})")
     print(f"Battery {power.battery}%{charge} | Low battery warning {warning}")
     print(f"Polling {polling:,} Hz | Sleep {sleep_label} | RGB {mode or hex(lighting.mode)}")
 
